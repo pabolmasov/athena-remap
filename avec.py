@@ -12,7 +12,7 @@ from threading import Thread
 import os
 import sys
 import glob
-sys.path.append("../vis/python")
+sys.path.append("vis/python")
 # sys.path.append("/Users/pasha/athena/vis/python")
 import athena_read
 
@@ -33,7 +33,8 @@ if(ifplot):
     from matplotlib.pyplot import *
 
 # omp_get_num_threads()
-interplots = True # intermediate output diagnostic plots
+interplots = False # intermediate output diagnostic plots
+aamin = 1e-16 # floor value for Avec
 
 def ispoweroftwo(n):
     # bit manipulations trick from https://stackoverflow.com/questions/57025836/how-to-check-if-a-given-number-is-a-power-of-two
@@ -75,6 +76,7 @@ def Poi_iter(a, j, inds, dx, zoom, tol, omega, kzr, ghostlayers, thnum):
         a1[w] = (1.-omega) * a1[w] + omega * da[w]/6.
         
         aa = abs(a1[w]-a1[w].mean()).max()
+        aa = maximum(aa, aamin)
         
         if (daa < (tol * aa*zoom)) and (zoom > 1):
             print("thread number ", thnum, ": max a = ", a1.max())
@@ -667,6 +669,9 @@ def Avec(nfile, ddir = 'loopX', prefix = 'Loop', alias = 2, xrange = None, yrang
     
 
 sizescale = 128
+
+# loop test:
+Avec(20, ddir = 'models/loopZ', interplots = True, tol=1e-5, ghostlayers=2)
 
 # Avec(140, ddir = 'D3_lowres', prefix = 'pois', alias=2, interplots=True, omega=1.0, tol=1e-4, tracercutoff = 0., rhocutoff = 0., newcoords=True, xrange=[-280., 280.], yrange=[-280.,280.], zrange=[-280.,280.], nxnew = sizescale*2, nynew = sizescale*2, nznew = sizescale*2, ghostlayers=5, zoomin = 4, enforceraw=True)
 # Avec(1000, ddir = 'tintoD3_omega_p6', prefix = 'from_array', alias=2, interplots=True, omega=1.0, tol=1e-3, massboost=1.0, rhocutoff = 1e-7, tracercutoff = 0.1, newcoords = True, xrange=[-1000., 5000.], yrange=[-3000.,1000.], zrange=[-500.,500.], nxnew = sizescale*6, nynew = sizescale*4, nznew = sizescale, ghostlayers=5, zoomin=16)

@@ -62,6 +62,10 @@ namespace{
   Real xshock, dxshock;
 
   int mv;
+
+  bool zigzag;
+
+  Real vsin(Real x, bool saw);
 }
 
 void Mesh::InitUserMeshData(ParameterInput *pin) {
@@ -80,6 +84,7 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   dxshock = pin->GetReal("problem", "dxshock");
  
   mv = pin->GetInteger("problem", "mv");
+  zigzag = pin->GetOrAddReal("problem", "zigzag", false);
 
   jinj = rhoinj * vxinj; 
   
@@ -118,8 +123,10 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
   std::cout  << "Mach = " << Mach1 << "\n";
   std::cout  << "Hugoniot_sigma = " <<  Hugoniot_sigma  << "\n";
   std::cout  << "Hugoniot_Pi = " <<  Hugoniot_Pi  << "\n";
-   
-  // getchar();
+
+
+  std::cout << zigzag << " = zigzag \n";
+  getchar();
 
   rhofac = Hugoniot_sigma;
   
@@ -127,12 +134,12 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
     for (int j=js; j<=je; j++) {
       y = pcoord->x2v(j);
       for (int i=is; i<=ie; i++) {
-	Real xshock_mod = xshock + xamp  * std::sin((double)mv*PI*(y - x2min)/(x2max-x2min)); 
+	Real xshock_mod = xshock + xamp  * vsin((double)mv*PI*(y - x2min)/(x2max-x2min), zigzag); 
 	x = pcoord->x1v(i);
 	phydro->u(IDN,k,j,i) = rhoinj * (1. + (Hugoniot_sigma - 1.) * stepfun((x-xshock_mod)/dxshock));
 	phydro->u(IM1,k,j,i) = jinj; // mass flux conservation
 	phydro->u(IM2,k,j,i) = phydro->u(IDN,k,j,i) * vyamp
-	  * std::sin((double)mv*PI*(y - x2min)/(x2max-x2min))
+	  * vsin((double)mv*PI*(y - x2min)/(x2max-x2min), zigzag)
 	  * std::sin(PI*(x - x1min)/(x1max-x1min)); //
 	phydro->u(IM3,k,j,i) = phydro->u(IDN,k,j,i)*0. ; //
 	if (NON_BAROTROPIC_EOS) {
@@ -295,5 +302,14 @@ namespace{
   // TODO: make it global, practically any simulation needs it
   Real stepfun(Real x){
     return (std::tanh(x)+1.0)/2.0; 
+  }
+
+  Real vsin(Real phi, bool saw){
+    if (saw==true){
+      return 2./M_PI * std::asin(std::sin(phi));
+    }
+    else{
+      return std::sin(phi);
+    }
   }
 }

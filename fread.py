@@ -25,11 +25,17 @@ if(ifplot):
     
 cmap = 'jet'
 
+def fmovie(narr, ddir = 'models/loop', qua = 'rho', prefix = 'Loop.prim', zslice = 0.):
+
+    for kfile in narr:
+        qplot(kfile, ddir = ddir, qua = qua, prefix = prefix, zslice = zslice, domainnet = True)
+
 # reading hydro variables:
-def qplot(nfile, ddir = 'models/loop', qua = 'rho', prefix = 'Loop.prim', zslice = 0., domainnet = True):
+def qplot(nfile, ddir = 'models/loop', qua = 'rho', prefix = 'Loop.prim', zslice = 0., domainnet = True,
+          total = False):
 
     filename = ddir+'/'+prefix+'.{:05d}'.format(nfile)+'.athdf'
-    data = athena_read.athdf(filename, quantities = [qua], raw = True)
+    data = athena_read.athdf(filename, quantities = [qua, 'r0'], raw = True)
 
     time = data['Time']
 
@@ -38,25 +44,35 @@ def qplot(nfile, ddir = 'models/loop', qua = 'rho', prefix = 'Loop.prim', zslice
     nlevels=size(levels)
     print(nlevels, " blocks in total")
     
-    q = data[qua]
+    q0 = data[qua]
+    r0 = data['r0']
     
-    vmin = quantile(q, 0.01)
-    vmax = quantile(q, 0.99)
+    vmin = quantile(q0, 0.01)
+    vmax = quantile(q0, 0.99)
+
+    if total:
+        qtot = 0.
+        qrtot = 0.
     
     clf()
-    
+    fig, axs = subplots(1, 1)
+
     for k in arange(nlevels):
         x = data['x1v'][k,:]
         y = data['x2v'][k,:]
         z = data['x3v'][k,:]
         
-        dz = z[1]-z[0]
+        dz = z[1]-z[0] ;  dx = x[1]-x[0] ; dy = y[1]-y[0]
 
+        if total:
+            qrtot += (q0 * r0)[k,:,:,:].sum() * dx * dy * dz
+            qtot += q0[k,:,:,:].sum() * dx * dy * dz
+        
         #print("z = ", z.min(), "..", z.max())
         if (z.max() >= zslice) and (z.min() <= zslice):
         
             kzslice = (z[z<=zslice]-zslice).argmax()
-            q1 = data[qua][k,kzslice, :, :] ;  q2 = data[qua][k,kzslice+1, :, :]
+            q1 = q0[k,kzslice, :, :] ;  q2 = q0[k,kzslice+1, :, :]
             q = (q2-q1) * (zslice - z[kzslice])/dz + q1
             
             pc = pcolormesh(x, y, q, vmin=vmin, vmax=vmax, cmap = cmap)
@@ -70,8 +86,13 @@ def qplot(nfile, ddir = 'models/loop', qua = 'rho', prefix = 'Loop.prim', zslice
     xlabel('$X$')  ;  ylabel('$Y$')
     colorbar(pc)
     title(r'$t = '+str(round(time, 2))+'$')
+    axs.set_aspect('equal')
     savefig(ddir+'/'+qua+'{:05d}'.format(nfile)+'.png') #, DPI=500)
 
+    if total:
+        print("integral ", qua, " = ", qtot)
+        print("(with r0) integral ", qua, " = ", qrtot)
+    
 # B components:
 def Bplot(nfile, ddir = 'models/loop', prefix = 'Loop.prim', zslice = 0.1, domainnet = True):
 
@@ -90,10 +111,10 @@ def Bplot(nfile, ddir = 'models/loop', prefix = 'Loop.prim', zslice = 0.1, domai
                                     
     Bx = data['Bcc1'] ; By = data['Bcc2'] ; Bz = data['Bcc3']
     
-    vmin = quantile(minimum(minimum(Bx,By),Bz), 0.01)
-    vmax = quantile(maximum(maximum(Bx,By),Bz), 0.99)
+    vmin = quantile(minimum(minimum(Bx,By),Bz), 0.001)
+    vmax = quantile(maximum(maximum(Bx,By),Bz), 0.999)
 
-    #     vmin = -1e-7 ; vmax = 1e-7
+    # vmin = -1e-7 ; vmax = 1e-7
     
     # number of NaN points:
     print("n(Bx==NaN) = ", isnan(Bx).sum())
@@ -108,18 +129,32 @@ def Bplot(nfile, ddir = 'models/loop', prefix = 'Loop.prim', zslice = 0.1, domai
         dz = z[1]-z[0]
 
         #print("z = ", z.min(), "..", z.max())
-        if (z.max() > zslice) and (z.min() < zslice):
-        
-            kzslice = (z[z<=zslice]-zslice).argmax()
-            # print("kz = ", kzslice)
+        if (z.max() > zslice-dz) and (z.min() < zslice+dz):
+
+            w1 = z<=zslice
+            if w1.sum() > 0:
+                kzslice1 = (z[w1]-zslice).argmax()
+                kzslice1 = (where(w1)[0])[kzslice1]
+            else:
+                kzslice1 = abs(z-zslice).argmin()
+
+            w2 = z>=zslice
+            if w2.sum() > 0:
+                kzslice2 = (z[w2]-zslice).argmin()
+                kzslice2 = (where(w2)[0])[kzslice2]
+            else:
+                kzslice2 = abs(z-zslice).argmin()
+            print("kz = ", kzslice1)
             
-            Bx1 = data['Bcc1'][k,kzslice, :, :] ;  Bx2 = data['Bcc1'][k,kzslice+1, :, :]
-            By1 = data['Bcc2'][k,kzslice, :, :] ;  By2 = data['Bcc2'][k,kzslice+1, :, :]
-            Bz1 = data['Bcc3'][k,kzslice, :, :] ;  Bz2 = data['Bcc3'][k,kzslice+1, :, :]
-        
-            Bx = (Bx2-Bx1) * (zslice - z[kzslice])/dz + Bx1
-            By = (By2-By1) * (zslice - z[kzslice])/dz + By1
-            Bz = (Bz2-Bz1) * (zslice - z[kzslice])/dz + Bz1
+            Bx1 = data['Bcc1'][k,kzslice1, :, :] ;  Bx2 = data['Bcc1'][k,kzslice2, :, :]
+            By1 = data['Bcc2'][k,kzslice1, :, :] ;  By2 = data['Bcc2'][k,kzslice2, :, :]
+            Bz1 = data['Bcc3'][k,kzslice1, :, :] ;  Bz2 = data['Bcc3'][k,kzslice2, :, :]
+
+            print(shape(Bx1), shape(Bx2))
+            
+            Bx = (Bx2-Bx1) * (zslice - z[kzslice1])/dz + Bx1
+            By = (By2-By1) * (zslice - z[kzslice1])/dz + By1
+            Bz = (Bz2-Bz1) * (zslice - z[kzslice1])/dz + Bz1
             
             pcx = ax0.pcolormesh(x, y, Bx, vmin=vmin, vmax=vmax, cmap = cmap)
             pcy = ax1.pcolormesh(x, y, By, vmin=vmin, vmax=vmax, cmap = cmap)
@@ -142,15 +177,16 @@ def Bplot(nfile, ddir = 'models/loop', prefix = 'Loop.prim', zslice = 0.1, domai
     ax0.set_title('$B_x$') ; ax1.set_title('$B_y$') ; ax2.set_title('$B_z$')
     ax0.set_xlabel('$X$') ; ax1.set_xlabel('$X$') ; ax2.set_xlabel('$X$')
     ax0.set_ylabel('$Y$')
-    colorbar(pcx, cax = ax3)
+    colorbar(pcz, cax = ax3)
     fig.suptitle(r'$t = '+str(round(time, 2))+'$')
     savefig(ddir+'/B'+'{:05d}'.format(nfile)+'.png') #, DPI=500)
 
 
 def divCooked(nfile, ddir = 'loop', prefix = 'Loop.b'):
+    # ghost zones? 
     
     filename = ddir+'/'+prefix+'.{:05d}'.format(nfile)+'.athdf'
-    data = athena_read.athdf(filename, quantities = ['B1', 'B2', 'B3'], raw = False, num_ghost=0)
+    data = athena_read.athdf(filename, quantities = ['B1', 'B2', 'B3'], raw = False)
 
     x = data['x1v']
     y = data['x2v']
@@ -625,4 +661,4 @@ def intersections(nfile, ddir = 'models/loop', prefix = 'Loop', ghost = 2, Bxcut
 
                         
 # ffmpeg -f image2 -r 10 -pattern_type glob -i 'models/loopXneg/B*.png' -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2"  -pix_fmt yuv420p -b 8192k models/loopXneg.mp4
-
+# ffmpeg -f image2 -r 10 -pattern_type glob -i 'models/flatstar/vel1*.png' -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2"  -pix_fmt yuv420p -b 8192k models/flatvx.mp4

@@ -58,21 +58,23 @@ namespace{
   Real xshift, yshift, zshift;
   int lharm, mharm;
   Real rmin, rmax, magbeta;
- bool ifflat, iftab, ifinclined, iftracer = true;
- Real rzero;
- std::string starmodel; // the name of the MESA file containing the density and pressure profiles
- // Real instar_interpolate(std::list<Real> instar_radius, std::list<Real>instar_array, std::list<Real> instar_mass, Real r2, Real rres);
- void instar_interpolate(std::list<Real> instar_radius, std::list<Real> instar_lrho, std::list<Real> instar_lpress, std::list<Real> instar_mass, Real r2, Real rres, Real *rho, Real *p);
- void GetCylCoord(Coordinates *pco,Real &rad,Real &phi,Real &z,int i,int j,int k);
- void GetCylCoord_f(Coordinates *pco,Real &rad,Real &phi,Real &z,int i,int j,int k);
- Real psi_AB(Real r, Real cth, Real phi);
- Real azfun(Real r, Real z);
- Real SmoothStep(Real x);
- 
- Real BHgmax, rgrav, addmass, BHdist, Mcoeff, tper, rper, rBH;
- Real rcutoff, drcutoff;
- Real cthA = 1., sthA = 0., phiA = 0.;
- Real Rthresh, thresh;
+  bool ifflat, iftab, ifinclined, iftracer = true;
+  bool ifwind;
+  Real rzero;
+  std::string starmodel; // the name of the MESA file containing the density and pressure profiles
+  // Real instar_interpolate(std::list<Real> instar_radius, std::list<Real>instar_array, std::list<Real> instar_mass, Real r2, Real rres);
+  void instar_interpolate(std::list<Real> instar_radius, std::list<Real> instar_lrho, std::list<Real> instar_lpress, std::list<Real> instar_mass, Real r2, Real rres, Real *rho, Real *p);
+  void GetCylCoord(Coordinates *pco,Real &rad,Real &phi,Real &z,int i,int j,int k);
+  void GetCylCoord_f(Coordinates *pco,Real &rad,Real &phi,Real &z,int i,int j,int k);
+  Real psi_AB(Real r, Real cth);
+  Real psi_wind(Real r, Real cth);
+  Real azfun(Real r, Real z);
+  Real SmoothStep(Real x);
+  
+  Real BHgmax, rgrav, addmass, BHdist, Mcoeff, tper, rper, rBH;
+  Real rcutoff, drcutoff;
+  Real cthA = 1., sthA = 0., phiA = 0., R_spiral = 0., vwind = 0.;
+  Real Rthresh, thresh;
 }
 
 int RefinementCondition(MeshBlock *pmb);
@@ -141,6 +143,10 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
        Real inc = pin->GetOrAddReal("problem", "inc", 0.);
        cthA = std::cos(inc); sthA = std::sin(inc);
        phiA = pin->GetOrAddReal("problem", "phiA", 0.); // magnetic axis orientation
+       R_spiral = pin->GetOrAddReal("problem", "R_spiral", 0.); // step of the rotating wind spiral
+       if (R_spiral){
+	 ifwind = true;
+       }
      }
     
     addmass = pin->GetReal("problem","mBH"); // black hole mass
@@ -164,7 +170,7 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     magbeta = pin->GetReal("problem","magbeta"); // magnetic parameter
     Rthresh = pin->GetOrAddReal("problem","rthresh", 0.5); // R0 cut-off
     thresh = pin->GetOrAddReal("problem","thresh", 0.1); // relative one-cell variation for refinement
-
+    
     // boundary conditions
     // user-defined BC (outflow for hydro, infinite conductor for B; useful if for some reason the edges produce zero-divergence violating fields; but actually they should not, hence suggest using outflow BC instead):                                                                                                                                             
     std::string inner_Xboundary = pin->GetString("mesh", "ix1_bc");
@@ -195,140 +201,140 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
 //========================================================================================
 
 void MeshBlock::ProblemGenerator(ParameterInput *pin) {
- //   Real x0 = 12.0/1024.0, y0 = 0.0, z0 = 0.0, r = 6.0/1024.0;
+  //   Real x0 = 12.0/1024.0, y0 = 0.0, z0 = 0.0, r = 6.0/1024.0;
  
-    // Real starrho = mstar  / (4. * PI /3. * rstar * rstar * rstar);
+  // Real starrho = mstar  / (4. * PI /3. * rstar * rstar * rstar);
 
-    Real G = four_pi_G / (4.0 * PI), drsq = 1.;
+  Real G = four_pi_G / (4.0 * PI), drsq = 1.;
     
-    Real den1;
-    Real dencurrent = 0., pcurrent = 0.;
+  Real den1;
+  Real dencurrent = 0., pcurrent = 0.;
+  
+  std::int64_t iseed = - 1 - gid;
     
-    std::int64_t iseed = - 1 - gid;
-
-    // density distribution in the star:
-    std::list<Real> instar_mass = {};
-    std::list<Real> instar_radius = {};
-    std::list<Real> instar_lrho = {};
-    std::list<Real> instar_lpress = {};
+  // density distribution in the star:
+  std::list<Real> instar_mass = {};
+  std::list<Real> instar_radius = {};
+  std::list<Real> instar_lrho = {};
+  std::list<Real> instar_lpress = {};
+  
+  Real tmp_m, tmp_r, tmp_lrho, tmp_lpress, instar_rmax = 0., instar_mtot = 0.;
+  
+  if (iftab){
+    ifstream indata;
+    clock_t tstart1 = clock();
+    indata.open(starmodel); // opens the file
+    // std::string s;
+    // indata >> s; // header (skipping one line)
+    while ( !indata.eof() ) { // keep reading until end-of-file
+      indata >> tmp_m >> tmp_r >> tmp_lrho >> tmp_lpress; // sets EOF flag if no value found
+      // std::cout << tmp_m << " "<< tmp_r << " " << tmp_lrho << " " << tmp_lpress << std::endl ;
+      instar_mass.push_back(tmp_m);
+      instar_radius.push_back(tmp_r);
+      instar_lrho.push_back(tmp_lrho); 
+      instar_lpress.push_back(tmp_lpress/G); 
+      if (tmp_r > instar_rmax) instar_rmax = tmp_r;
+      if (tmp_m > instar_mtot) instar_mtot = tmp_m;
+    }
+    indata.close();
     
-    Real tmp_m, tmp_r, tmp_lrho, tmp_lpress, instar_rmax = 0., instar_mtot = 0.;
-    
-    if (iftab){
-        ifstream indata;
-	clock_t tstart1 = clock();
-        indata.open(starmodel); // opens the file
-        // std::string s;
-        // indata >> s; // header (skipping one line)
-        while ( !indata.eof() ) { // keep reading until end-of-file
-            indata >> tmp_m >> tmp_r >> tmp_lrho >> tmp_lpress; // sets EOF flag if no value found
-            // std::cout << tmp_m << " "<< tmp_r << " " << tmp_lrho << " " << tmp_lpress << std::endl ;
-            instar_mass.push_back(tmp_m);
-            instar_radius.push_back(tmp_r);
-            instar_lrho.push_back(tmp_lrho); 
-            instar_lpress.push_back(tmp_lpress/G); 
-            if (tmp_r > instar_rmax) instar_rmax = tmp_r;
-            if (tmp_m > instar_mtot) instar_mtot = tmp_m;
-        }
-        indata.close();
-	
-	clock_t tend1 = clock();
-	float cpu_time = (tend1>tstart1 ? static_cast<Real>(tend1-tstart1) : 1.0) /
-	  static_cast<Real>(CLOCKS_PER_SEC);
-	if(Globals::my_rank == 0){
-	  std::cout << "instar_rmax = " << instar_rmax << std::endl ;
-	  std::cout << "instar_mtot = " << instar_mtot << std::endl ;
-	  std::cout << "reading time = " << cpu_time << std::endl ;
+    clock_t tend1 = clock();
+    float cpu_time = (tend1>tstart1 ? static_cast<Real>(tend1-tstart1) : 1.0) /
+      static_cast<Real>(CLOCKS_PER_SEC);
+    if(Globals::my_rank == 0){
+      std::cout << "instar_rmax = " << instar_rmax << std::endl ;
+      std::cout << "instar_mtot = " << instar_mtot << std::endl ;
+      std::cout << "reading time = " << cpu_time << std::endl ;
+    }
+  }
+  
+  Real starmass_empirical = 0.;
+  
+  Real rnorm = std::sqrt(rmin*rmax/3.);
+  // interpolation for velocity normalization
+  if (iftab){
+    instar_interpolate(instar_radius, instar_lrho, instar_lpress, instar_mass, rnorm, 0., &dencurrent, &pcurrent) ;
+  }
+  
+  // if(ifflat){ ???
+  //     dencurrent = 1. ;
+  //     pcurrent =  1.-SQR(rnorm/rscale) ; // flat star case
+  // }
+  
+  Real rcsnorm = std::sqrt(dencurrent * pcurrent) / std::abs(rmax - rnorm) * std::abs(rnorm - rmin);
+  
+  Real dnorm = mstar * 3./4./PI * std::pow(rscale, -3.); // default values (for a flat star)
+  
+  if(!ifflat){
+    // n=5 solution
+    dnorm = mstar / (4.0 * PI * std::sqrt(3.)) * std::pow(rscale, -3.0);
+    pcurrent = std::pow(1.+SQR(rnorm/rscale)/3., -2.5);
+  }
+  Real pnorm = four_pi_G * SQR(dnorm * rscale) / 6. ; // central pressure for rho = const
+  
+  if (iftab){
+    dnorm = mstar * std::pow(rscale/instar_rmax, -3.);
+    pnorm = SQR(mstar/SQR(rscale/instar_rmax));
+  }
+  
+  Real rvir = G*mstar / temp;
+  Real rvirBH = G*addmass / temp;
+  Real xBH, yBH, zBH;
+  BHcoord(0., &xBH, &yBH, &zBH);
+  Real reff0 = std::sqrt(SQR(xBH)+SQR(yBH)+SQR(zBH));
+  
+  if(Globals::my_rank == 0)std::cout << "distance toward the BH = " << reff0 << std::endl ;
+  
+  rzero = reff0;
+  
+  if (magbeta > 0.){ // magbeta <0 would turn off magnetic fields
+    // interpolation for MF normalization
+    rnorm = (rmax+rmin)/2.;
+    rcsnorm = std::sqrt(2. * pcurrent * pnorm / magbeta);
+    if(Globals::my_rank == 0)std::cout << "B norm = " << rcsnorm << std::endl;
+  }
+  
+  AthenaArray<Real> ax, ay, az;
+  //    AthenaArray<Real> ax, ay, az;
+  int nx1 = block_size.nx1 + 2*NGHOST;
+  int nx2 = block_size.nx2 + 2*NGHOST;
+  int nx3 = block_size.nx3 + 2*NGHOST;
+  ax.NewAthenaArray(nx3, nx2, nx1);
+  ay.NewAthenaArray(nx3, nx2, nx1);
+  az.NewAthenaArray(nx3, nx2, nx1);
+  
+  Real cthsqmax = 0.99 ; // a limit for cos^2\theta
+  
+  clock_t tstart = clock();
+  
+  for (int k = ks; k <= ke; ++k) {
+    for (int j = js; j <= je; ++j) {
+      for (int i = is; i <= ie; ++i) {
+	dencurrent = pcurrent = 0.;
+	Real z = pcoord->x3v(k)-zshift;
+	Real x = pcoord->x1v(i)-xshift, y = pcoord->x2v(j)-yshift;
+	Real xf = pcoord->x1f(i), yf = pcoord->x2f(j), zf = pcoord->x3f(k);
+	ax(k,j,i) = ay(k,j,i) = az(k,j,i) = 0.;
+	Real r1 = std::sqrt(x*x+y*y+z*z), r2f = std::sqrt(SQR(xf)+SQR(yf)+SQR(zf));;
+	Real cth1 = z / r1;
+	Real phi1 = std::atan2(y,x);
+	Real cth2f = zf / r2f, phi2f = std::atan2(yf,xf);
+	Real reff = std::sqrt(SQR(x-xBH)+SQR(y-yBH)+SQR(z-zBH));
+	Real PhiBH =  - rvirBH / (reff-2.*rgrav);
+	if (reff<(3.*rgrav)){
+	  PhiBH = (- 1.5 + SQR(reff/rgrav)/6.) * rvirBH / rgrav;
 	}
-    }
-    
-    Real starmass_empirical = 0.;
-    
-    Real rnorm = std::sqrt(rmin*rmax/3.);
-    // interpolation for velocity normalization
-    if (iftab){
-        instar_interpolate(instar_radius, instar_lrho, instar_lpress, instar_mass, rnorm, 0., &dencurrent, &pcurrent) ;
-    }
-
-    // if(ifflat){ ???
-    //     dencurrent = 1. ;
-    //     pcurrent =  1.-SQR(rnorm/rscale) ; // flat star case
-    // }
-    
-    Real rcsnorm = std::sqrt(dencurrent * pcurrent) / std::abs(rmax - rnorm) * std::abs(rnorm - rmin);
-
-    Real dnorm = mstar * 3./4./PI * std::pow(rscale, -3.); // default values (for a flat star)
-    
-    if(!ifflat){
-        // n=5 solution
-        dnorm = mstar / (4.0 * PI * std::sqrt(3.)) * std::pow(rscale, -3.0);
-        pcurrent = std::pow(1.+SQR(rnorm/rscale)/3., -2.5);
-    }
-    Real pnorm = four_pi_G * SQR(dnorm * rscale) / 6. ; // central pressure for rho = const
-
-    if (iftab){
-        dnorm = mstar * std::pow(rscale/instar_rmax, -3.);
-        pnorm = SQR(mstar/SQR(rscale/instar_rmax));
-    }
-    
-    Real rvir = G*mstar / temp;
-    Real rvirBH = G*addmass / temp;
-    Real xBH, yBH, zBH;
-    BHcoord(0., &xBH, &yBH, &zBH);
-    Real reff0 = std::sqrt(SQR(xBH)+SQR(yBH)+SQR(zBH));
-    
-    if(Globals::my_rank == 0)std::cout << "distance toward the BH = " << reff0 << std::endl ;
-    
-    rzero = reff0;
-    
-    if (magbeta > 0.){ // magbeta <0 would turn off magnetic fields
-       // interpolation for MF normalization
-        rnorm = (rmax+rmin)/2.;
-        rcsnorm = std::sqrt(2. * pcurrent * pnorm / magbeta);
-        if(Globals::my_rank == 0)std::cout << "B norm = " << rcsnorm << std::endl;
-     }
-    
-    AthenaArray<Real> ax, ay, az;
-    //    AthenaArray<Real> ax, ay, az;
-    int nx1 = block_size.nx1 + 2*NGHOST;
-    int nx2 = block_size.nx2 + 2*NGHOST;
-    int nx3 = block_size.nx3 + 2*NGHOST;
-    ax.NewAthenaArray(nx3, nx2, nx1);
-    ay.NewAthenaArray(nx3, nx2, nx1);
-    az.NewAthenaArray(nx3, nx2, nx1);
-
-    Real cthsqmax = 0.99 ; // a limit for cos^2\theta
-    
-    clock_t tstart = clock();
-
-    for (int k = ks; k <= ke; ++k) {
-        for (int j = js; j <= je; ++j) {
-            for (int i = is; i <= ie; ++i) {
-	      dencurrent = pcurrent = 0.;
-	      Real z = pcoord->x3v(k)-zshift;
-	      Real x = pcoord->x1v(i)-xshift, y = pcoord->x2v(j)-yshift;
-	      Real xf = pcoord->x1f(i), yf = pcoord->x2f(j), zf = pcoord->x3f(k);
-	      ax(k,j,i) = ay(k,j,i) = az(k,j,i) = 0.;
-	      Real r1 = std::sqrt(x*x+y*y+z*z), r2f = std::sqrt(SQR(xf)+SQR(yf)+SQR(zf));;
-	      Real cth1 = z / r1;
-	      Real phi1 = std::atan2(y,x);
-	      Real cth2f = zf / r2f, phi2f = std::atan2(yf,xf);
-	      Real reff = std::sqrt(SQR(x-xBH)+SQR(y-yBH)+SQR(z-zBH));
-	      Real PhiBH =  - rvirBH / (reff-2.*rgrav);
-	      if (reff<(3.*rgrav)){
-		PhiBH = (- 1.5 + SQR(reff/rgrav)/6.) * rvirBH / rgrav;
-	      }
-	      PhiBH += rvirBH / (reff0-2.*rgrav); // zeroing at the star centre
-	      Real rhogas = bgdrho * std::exp(std::max(std::min(rvir * (-1./std::sqrt(rscale*rscale+drsq) + 1./std::sqrt(r1*r1+drsq)), std::log(dnorm/bgdrho)-2.),-30.));
-	      Real dx = pcoord->dx1f(i), dy = pcoord->dx2f(j), dz = pcoord->dx3f(k);
-	      Real dr = std::sqrt(SQR(dx)+SQR(dy)+SQR(dz)), dv = std::fabs(dx*dy*dz);
-	      // Real dr = std::sqrt(SQR(pcoord->dx1f(i))+SQR(pcoord->dx2f(j))+SQR(pcoord->dx3f(k))), dv = std::fabs(pcoord->dx1f(i) * pcoord->dx2f(j) * pcoord->dx3f(k));
-	      Real vr = 0.,vth = 0., vphi = 0., cs = 0.;
-	      if (ifflat || iftab){
-		if (r1<=(rstar+dr)){
-		  if (ifflat){
-		    dencurrent = dnorm ;
-		    pcurrent = std::max(1.-SQR(r1/rscale), 0.) * pnorm ;
+	PhiBH += rvirBH / (reff0-2.*rgrav); // zeroing at the star centre
+	Real rhogas = bgdrho * std::exp(std::max(std::min(rvir * (-1./std::sqrt(rscale*rscale+drsq) + 1./std::sqrt(r1*r1+drsq)), std::log(dnorm/bgdrho)-2.),-30.));
+	Real dx = pcoord->dx1f(i), dy = pcoord->dx2f(j), dz = pcoord->dx3f(k);
+	Real dr = std::sqrt(SQR(dx)+SQR(dy)+SQR(dz)), dv = std::fabs(dx*dy*dz);
+	// Real dr = std::sqrt(SQR(pcoord->dx1f(i))+SQR(pcoord->dx2f(j))+SQR(pcoord->dx3f(k))), dv = std::fabs(pcoord->dx1f(i) * pcoord->dx2f(j) * pcoord->dx3f(k));
+	Real vr = 0.,vth = 0., vphi = 0., cs = 0.;
+	if (ifflat || iftab){
+	  if (r1<=(rstar+dr)){
+	    if (ifflat){
+	      dencurrent = dnorm ;
+	      pcurrent = std::max(1.-SQR(r1/rscale), 0.) * pnorm ;
 		  }
 		  else{
 		    //                            if (iftab){
@@ -344,8 +350,19 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 	      }
 	      else{
 		// n=5 solution
-		dencurrent = dnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -2.5) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
-		pcurrent = pnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -3.0) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+		// in case of ifwind = true, SmoothStep is replaced with a rho \propto R^{-2} (wind) extension
+		if(ifwind){
+		  if(r1 < rcutoff){
+		    dencurrent = dnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -2.5);
+		    pcurrent = pnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -3.0);
+		  }else{
+		    dencurrent = dnorm * std::pow(1.+SQR(rcutoff/std::max(rscale,dr))/3., -2.5) * SQR(rcutoff/r1);
+		    pcurrent = pnorm * std::pow(1.+SQR(rcutoff/std::max(rscale,dr))/3., -3.0) * SQR(rcutoff/r1);
+		  }		  
+		}else{
+		  dencurrent = dnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -2.5) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+		  pcurrent = pnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -3.0) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+		}
 	      }
 	      // vr = vth = vphi = 0.; // maybe we will do something to the velocities
 	      // Real vxr = (vr * x/r1 + vth * cth1 * cos(phi1) - vphi * sin(phi1)) ;
@@ -431,8 +448,8 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 		    }
 		  }
 		}
-		else{
-		  Real aphi = psi_AB(r2f, cth2f, phi2f);
+		else{ // poloidal field
+		  Real aphi = psi_AB(r2f, cth2f);
 		  for(int di = -1; di<=1; di++){
 		    for(int dj = -1; dj<=1; dj++){
 		      for(int dk = -1; dk<=1; dk++){
@@ -455,20 +472,28 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 			Real cth1f = zf1 / r2f; // theta in lab frame
 			Real sth1f = std::sqrt(1.-std::min(SQR(cth1f),cthsqmax)) ;
                         
-			if (ifinclined){
-			  cth2f = (zf1 * cthA + (xf1 * cos(phiA) + yf1 * sin(phiA)) * sthA) / r2f; // theta in inclined frame
-			  phi2f = std::atan2(yf1,xf1); // obviously, the expression should be different; do we need this angle?
-			}
-			else{
-			  cth2f = cth1f;
-			  phi2f = std::atan2(yf1,xf1);
-			}
+			//if (ifinclined){
+			//  cth2f = (zf1 * cthA + (xf1 * cos(phiA) + yf1 * sin(phiA)) * sthA) / r2f; // theta in inclined frame
+			//  phi2f = std::atan2(yf1,xf1); // obviously, the expression should be different; do we need this angle?
+			// }
+			//else{
+			cth2f = cth1f;
+			phi2f = std::atan2(yf1,xf1);
+			// }
                         
-			aphi = psi_AB(r2f, cth2f, phi2f);
+			aphi = psi_AB(r2f, cth2f);
 			//  std::cout << "Aphi = " << aphi << std::endl;
 			if (ifinclined){
 			  Real sth2f = std::sqrt(1.-std::min(SQR(cth2f),cthsqmax)) ; // |\mu \times R|/R
-			  Real mx = sthA * std::cos(phiA), my = sthA * std::sin(phiA), mz = cthA;
+			  Real mx = sthA * std::cos(phiA), my = sthA * std::sin(phiA), mz = cthA; // magnetic moment components
+			  if (R_spiral > 0.){
+			    aphi = psi_wind(r2f, cth2f); // adding wind field
+			    // rotation around the z axis, the field forms kind of an Archimedean spiral 
+			    mx = sthA * std::cos(phiA - r2f / R_spiral * 2.*M_PI);
+			    my = sthA * std::sin(phiA - r2f / R_spiral * 2.*M_PI);
+			    mz = cthA;
+			  }
+			  
 			  Real mrx = (my * cth1f - mz * std::sin(phi2f) * sth1f) / sth2f, mry = (mz * sth1f * std::cos(phi2f)- mx * cth1f) / sth2f, mrz = -sth1f * (my * std::cos(phi2f)-mx * std::sin(phi2f)) / sth2f;
 			  ax(k+dk,j+dj,i+di) = mrx * aphi ;
 			  ay(k+dk,j+dj,i+di) = mry * aphi ;
@@ -671,12 +696,15 @@ void BHgrav(MeshBlock *pmb, const Real time, const Real dt,
 		  s = stitcher(trcut * prim_scalar(0,k,j,i), 0.1);
 		}
 		else{ 
-	        s = stitcher(den/dencut, 0.5);		  
+		  s = stitcher(den/dencut, 0.5);		  
 		}
+		/*
 		g1 *= s;
                 g2 *= s;
                 g3 *= s;
-
+		*/
+		// !!!controversial!!! But I want to capture the wind
+		
                 cons(IM1,k,j,i) -= (g1 * dt) * den ; //dtodx1 * den * (BHphifun(pmb->pcoord->x1v(i+1), y, z)-BHphifun(pmb->pcoord->x1v(i-1), y, z))/2.;
                 cons(IM2,k,j,i) -= (g2 * dt ) * den ; // dtodx2 * den * (BHphifun(x,pmb->pcoord->x2v(j+1), z)-BHphifun(x, pmb->pcoord->x2v(j-1), z))/2.;
                 cons(IM3,k,j,i) -= ( g3 * dt ) * den ; // dtodx3 * den * (BHphifun(x,y,pmb->pcoord->x3v(k+1))-BHphifun(x, y, pmb->pcoord->x3v(k-1)))/2.;
@@ -734,7 +762,7 @@ void GetCylCoord_f(Coordinates *pco,Real &rad,Real &phi,Real &z,int i,int j,int 
   return;
 }
 
-Real psi_AB(Real r, Real cth, Real phi){
+Real psi_AB(Real r, Real cth){
    if ((r< rmin) || (r>rmax)){
      return 0.;
    }
@@ -742,9 +770,19 @@ Real psi_AB(Real r, Real cth, Real phi){
    if (lharm > 0) pl1 = gsl_sf_legendre_Pl(lharm-1, cth);
 
    return (cth * pl - pl1) * std::max((r/rmin-1.) * (rmax/r-1.), 0.) ;
- }
+}
 
-Real azfun(Real r, Real z){ // Atheta(r) for a toroidal loop
+  Real psi_wind(Real r, Real cth){
+    if (r< rmin){
+     return 0.;
+    }else{
+      Real pl = gsl_sf_legendre_Pl(lharm, cth), pl1 = 0.;
+      if (lharm > 0) pl1 = gsl_sf_legendre_Pl(lharm-1, cth);
+      return (cth * pl - pl1) * std::max(r/rmin-1., 0.) / SQR(r)/r;
+    }
+  }
+
+  Real azfun(Real r, Real z){ // Atheta(r) for a toroidal loop
    Real rmid = (rmax+rmin)/2., rthick = (rmax-rmin)/2.;
 
    if(std::abs(z)>rthick){
