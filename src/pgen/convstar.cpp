@@ -144,7 +144,7 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
        cthA = std::cos(inc); sthA = std::sin(inc);
        phiA = pin->GetOrAddReal("problem", "phiA", 0.); // magnetic axis orientation
        R_spiral = pin->GetOrAddReal("problem", "R_spiral", 0.); // step of the rotating wind spiral
-       if (R_spiral){
+       if (R_spiral > 0.){
 	 ifwind = true;
        }
      }
@@ -306,15 +306,25 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
   Real cthsqmax = 0.99 ; // a limit for cos^2\theta
   
   clock_t tstart = clock();
+  int ghostbuffer = 1;
+
+  Real denrstar, prstar;
   
-  for (int k = ks; k <= ke; ++k) {
-    for (int j = js; j <= je; ++j) {
-      for (int i = is; i <= ie; ++i) {
+  if (ifwind){
+    instar_interpolate(instar_radius, instar_lrho, instar_lpress, instar_mass, rstar / rscale * instar_rmax, 0., &denrstar, &prstar) ; // normalized pressure and density on 1R*
+  }
+  
+  for (int k = ks-ghostbuffer; k <= ke+ghostbuffer; ++k) {
+    for (int j = js-ghostbuffer; j <= je+ghostbuffer; ++j) {
+      for (int i = is-ghostbuffer; i <= ie+ghostbuffer; ++i) {
 	dencurrent = pcurrent = 0.;
 	Real z = pcoord->x3v(k)-zshift;
 	Real x = pcoord->x1v(i)-xshift, y = pcoord->x2v(j)-yshift;
 	Real xf = pcoord->x1f(i), yf = pcoord->x2f(j), zf = pcoord->x3f(k);
 	ax(k,j,i) = ay(k,j,i) = az(k,j,i) = 0.;
+	ax(k+1,j, i) = ax(k,j+1, i) = ax(k+1,j+1, i) = 0.;
+	ay(k+1,j, i) = ax(k,j, i+1) = ax(k+1,j, i+1) = 0.;
+	az(k,j+1, i) = ax(k,j, i+1) = ax(k,j+1, i+1) = 0.;
 	Real r1 = std::sqrt(x*x+y*y+z*z), r2f = std::sqrt(SQR(xf)+SQR(yf)+SQR(zf));;
 	Real cth1 = z / r1;
 	Real phi1 = std::atan2(y,x);
@@ -331,39 +341,46 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 	// Real dr = std::sqrt(SQR(pcoord->dx1f(i))+SQR(pcoord->dx2f(j))+SQR(pcoord->dx3f(k))), dv = std::fabs(pcoord->dx1f(i) * pcoord->dx2f(j) * pcoord->dx3f(k));
 	Real vr = 0.,vth = 0., vphi = 0., cs = 0.;
 	if (ifflat || iftab){
-	  if (r1<=(rstar+dr)){
-	    if (ifflat){
-	      dencurrent = dnorm ;
-	      pcurrent = std::max(1.-SQR(r1/rscale), 0.) * pnorm ;
-		  }
-		  else{
-		    //                            if (iftab){
-		    instar_interpolate(instar_radius, instar_lrho, instar_lpress, instar_mass, r1 / rscale * instar_rmax, dr / rscale * instar_rmax, &dencurrent, &pcurrent) ; // * pcoord->dx1f(i));
-		    dencurrent *= dnorm ;
-		    pcurrent *= pnorm ;
-		    //}
-		  }
-		}else{
-		  dencurrent = 0. ;
-		  pcurrent = 0.;
-		}
-	      }
-	      else{
+	  //if (r1<=(rstar+dr)){
+	  if (ifflat){
+	    dencurrent = dnorm ;
+	    pcurrent = std::max(1.-SQR(r1/rscale), 0.) * pnorm ;
+	  }
+	  else{
+	    //                            if (iftab){
+	    if((!ifwind)||(r1 < rstar)){
+	      instar_interpolate(instar_radius, instar_lrho, instar_lpress, instar_mass, r1 / rscale * instar_rmax, dr / rscale * instar_rmax, &dencurrent, &pcurrent) ; // * pcoord->dx1f(i));
+	      dencurrent *= dnorm  * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	      pcurrent *= pnorm  * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	    }else{
+	      dencurrent = dnorm  * denrstar * SQR(rstar/r1) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	      pcurrent = pnorm  * prstar * SQR(rstar/r1) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));	      
+	    }
+	    //}
+	  }
+	  //}else{
+	  // dencurrent = 0. ;
+	  // pcurrent = 0.;
+	  //}
+	}
+	else{
 		// n=5 solution
 		// in case of ifwind = true, SmoothStep is replaced with a rho \propto R^{-2} (wind) extension
-		if(ifwind){
-		  if(r1 < rcutoff){
-		    dencurrent = dnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -2.5);
-		    pcurrent = pnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -3.0);
-		  }else{
-		    dencurrent = dnorm * std::pow(1.+SQR(rcutoff/std::max(rscale,dr))/3., -2.5) * SQR(rcutoff/r1);
-		    pcurrent = pnorm * std::pow(1.+SQR(rcutoff/std::max(rscale,dr))/3., -3.0) * SQR(rcutoff/r1);
-		  }		  
-		}else{
-		  dencurrent = dnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -2.5) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
-		  pcurrent = pnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -3.0) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
-		}
-	      }
+	  if(ifwind){
+	    if(r1 < rstar){
+	      dencurrent = std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -2.5);
+	      pcurrent = std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -3.0);
+	    }else{
+	      dencurrent = std::pow(1.+SQR(rstar/std::max(rscale,dr))/3., -2.5) * SQR(rstar/r1);
+	      pcurrent = std::pow(1.+SQR(rstar/std::max(rscale,dr))/3., -3.0) * SQR(rstar/r1);
+	    }
+	    dencurrent *= dnorm * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	    pcurrent *= pnorm * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	  }else{
+	    dencurrent = dnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -2.5) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	    pcurrent = pnorm * std::pow(1.+SQR(r1/std::max(rscale,dr))/3., -3.0) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	  }
+	}
 	      // vr = vth = vphi = 0.; // maybe we will do something to the velocities
 	      // Real vxr = (vr * x/r1 + vth * cth1 * cos(phi1) - vphi * sin(phi1)) ;
 	      // Real vyr = (vr * y/r1 + vth * cth1 * sin(phi1) + vphi * cos(phi1)) ;
@@ -488,6 +505,11 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 			  Real mx = sthA * std::cos(phiA), my = sthA * std::sin(phiA), mz = cthA; // magnetic moment components
 			  if (R_spiral > 0.){
 			    aphi = psi_wind(r2f, cth2f); // adding wind field
+			    if (std::isnan(aphi)){
+			      std::cerr << "R = " << r2f << "\n";
+			      std::cerr << "cos theta = " << cth2f << "\n";
+			      exit(1);
+			    }
 			    // rotation around the z axis, the field forms kind of an Archimedean spiral 
 			    mx = sthA * std::cos(phiA - r2f / R_spiral * 2.*M_PI);
 			    my = sthA * std::sin(phiA - r2f / R_spiral * 2.*M_PI);
@@ -495,6 +517,9 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 			  }
 			  
 			  Real mrx = (my * cth1f - mz * std::sin(phi2f) * sth1f) / sth2f, mry = (mz * sth1f * std::cos(phi2f)- mx * cth1f) / sth2f, mrz = -sth1f * (my * std::cos(phi2f)-mx * std::sin(phi2f)) / sth2f;
+			  // if (std::abs(sth2d)<1e-5){
+			    
+			  //}
 			  ax(k+dk,j+dj,i+di) = mrx * aphi ;
 			  ay(k+dk,j+dj,i+di) = mry * aphi ;
 			  az(k+dk,j+dj,i+di) = mrz * aphi ;
