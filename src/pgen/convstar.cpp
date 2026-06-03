@@ -53,7 +53,7 @@ using std::ifstream;
 #endif
 
 namespace{
-  Real four_pi_G;
+  Real four_pi_G, gam;
   Real rstar, mstar, bgdrho, temp, amp, rscale;
   Real xshift, yshift, zshift;
   int lharm, mharm;
@@ -119,6 +119,7 @@ void DumbBoundaryOuterX3(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &pr
 
 void Mesh::InitUserMeshData(ParameterInput *pin) {
     four_pi_G = pin->GetReal("problem","four_pi_G");
+    gam = pin->GetReal("hydro","gamma");
     
     // boolean switches:
     ifflat = pin->GetBoolean("problem", "ifflat"); // constant density within the star
@@ -143,11 +144,12 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
        Real inc = pin->GetOrAddReal("problem", "inc", 0.);
        cthA = std::cos(inc); sthA = std::sin(inc);
        phiA = pin->GetOrAddReal("problem", "phiA", 0.); // magnetic axis orientation
-       R_spiral = pin->GetOrAddReal("problem", "R_spiral", 0.); // step of the rotating wind spiral
-       if (R_spiral > 0.){
-	 ifwind = true;
-       }
      }
+
+    R_spiral = pin->GetOrAddReal("problem", "R_spiral", 0.); // step of the rotating wind spiral
+    if (R_spiral > 0.){
+      ifwind = true;
+    }
     
     addmass = pin->GetReal("problem","mBH"); // black hole mass
     rgrav = (addmass/1.e6) * 2.1218 ; // GM_{\rm BH}/c^2
@@ -273,8 +275,9 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
   Real pnorm = four_pi_G * SQR(dnorm * rscale) / 6. ; // central pressure for rho = const
   
   if (iftab){
-    dnorm = mstar * std::pow(rscale/instar_rmax, -3.);
-    pnorm = SQR(mstar/SQR(rscale/instar_rmax));
+    dnorm = mstar * std::pow(rscale, -3.);
+    pnorm = SQR(mstar/SQR(rscale)); // /instar_rmax
+    // pnorm *= 1.-1./gam; // rescaling because of the potential gamma mismatch with the polytropic solution
   }
   
   Real rvir = G*mstar / temp;
@@ -325,7 +328,7 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 	ax(k+1,j, i) = ax(k,j+1, i) = ax(k+1,j+1, i) = 0.;
 	ay(k+1,j, i) = ax(k,j, i+1) = ax(k+1,j, i+1) = 0.;
 	az(k,j+1, i) = ax(k,j, i+1) = ax(k,j+1, i+1) = 0.;
-	Real r1 = std::sqrt(x*x+y*y+z*z), r2f = std::sqrt(SQR(xf)+SQR(yf)+SQR(zf));;
+	Real r1 = std::sqrt(SQR(x)+SQR(y)+SQR(z)), r2f = std::sqrt(SQR(xf)+SQR(yf)+SQR(zf));;
 	Real cth1 = z / r1;
 	Real phi1 = std::atan2(y,x);
 	Real cth2f = zf / r2f, phi2f = std::atan2(yf,xf);
@@ -350,8 +353,10 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 	    //                            if (iftab){
 	    if((!ifwind)||(r1 < rstar)){
 	      instar_interpolate(instar_radius, instar_lrho, instar_lpress, instar_mass, r1 / rscale * instar_rmax, dr / rscale * instar_rmax, &dencurrent, &pcurrent) ; // * pcoord->dx1f(i));
-	      dencurrent *= dnorm  * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
-	      pcurrent *= pnorm  * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	      dencurrent *= dnorm ; // * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	      pcurrent *= pnorm ; //  * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
+	      // std::cout << "pnorm = " << pnorm << "\n";
+	      // getchar();
 	    }else{
 	      dencurrent = dnorm  * denrstar * SQR(rstar/r1) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));
 	      pcurrent = pnorm  * prstar * SQR(rstar/r1) * SmoothStep(-(r1-rcutoff)/std::max(drcutoff,dr));	      
@@ -458,6 +463,7 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 			}
 			else{
 			  az(k+dk,j+dj,i+di) = azfun(std::sqrt(SQR(xf1)+SQR(yf1)), zf1);
+			  ax(k+dk,j+dj,i+di) = ay(k+dk,j+dj,i+di) = 0.;
 			  // if (az(k+dk,j+dj,i+di) > 0.)std::cout << "Az = " << az(k+dk,j+dj,i+di) << std::endl;
 			}
                         
@@ -689,7 +695,6 @@ void BHgrav(MeshBlock *pmb, const Real time, const Real dt,
             const AthenaArray<Real> &prim, const AthenaArray<Real> &prim_scalar,
             const AthenaArray<Real> &bcc, AthenaArray<Real> &cons,
             AthenaArray<Real> &cons_scalar){
-    Real gad = 5./3.; // adiabatic index (make sure it is consistent with the athinput)
     Real rg2 = SQR(rgrav);
     Real xBH, yBH, zBH;
     BHcoord(time+dt/2., &xBH, &yBH, &zBH);
